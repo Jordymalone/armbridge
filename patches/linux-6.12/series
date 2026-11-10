@@ -1,3 +1,4 @@
 0001-virtio-mmio-log-magic.patch
 0002-virtio-mmio-add-probe-fault-injection.patch
 0003-virtio-mmio-log-irq-registration.patch
+0004-virtio-mmio-log-irq-status.patch

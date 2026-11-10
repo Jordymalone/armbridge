@@ -1,0 +1,16 @@
+diff --git a/drivers/virtio/virtio_mmio.c b/drivers/virtio/virtio_mmio.c
+index 5fa1ff422..4c992e2f9 100644
+--- a/drivers/virtio/virtio_mmio.c
++++ b/drivers/virtio/virtio_mmio.c
+@@ -312,6 +312,11 @@ static irqreturn_t vm_interrupt(int irq, void *opaque)
+ 	status = readl(vm_dev->base + VIRTIO_MMIO_INTERRUPT_STATUS);
+ 	writel(status, vm_dev->base + VIRTIO_MMIO_INTERRUPT_ACK);
+ 
++	if (status)
++		dev_info_once(&vm_dev->pdev->dev,
++		      "ArmBridge: first nonzero IRQ %d status=0x%lx\n",
++		      irq, status);
++
+ 	if (unlikely(status & VIRTIO_MMIO_INT_CONFIG)) {
+ 		virtio_config_changed(&vm_dev->vdev);
+ 		ret = IRQ_HANDLED;
