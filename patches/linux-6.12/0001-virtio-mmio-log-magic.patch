@@ -1,8 +1,30 @@
 diff --git a/drivers/virtio/virtio_mmio.c b/drivers/virtio/virtio_mmio.c
-index 90e784e7b..62ef31e36 100644
+index 90e784e7b..87bbaa04f 100644
 --- a/drivers/virtio/virtio_mmio.c
 +++ b/drivers/virtio/virtio_mmio.c
-@@ -663,6 +663,7 @@ static int virtio_mmio_probe(struct platform_device *pdev)
+@@ -71,6 +71,9 @@
+ #include <uapi/linux/virtio_mmio.h>
+ #include <linux/virtio_ring.h>
+ 
++static bool armbridge_fail_probe;
++module_param(armbridge_fail_probe, bool, 0600);
++MODULE_PARM_DESC(armbridge_fail_probe, "ArmBridge teaching: fail probe after MMIO mapping");
+ 
+ 
+ /* The alignment to use between consumer and producer parts of vring.
+@@ -635,6 +638,11 @@ static int virtio_mmio_probe(struct platform_device *pdev)
+ 		rc = PTR_ERR(vm_dev->base);
+ 		goto free_vm_dev;
+ 	}
++	if (armbridge_fail_probe) {
++    		dev_info(&pdev->dev, "ArmBridge: injecting probe failure after MMIO mapping\n");
++    		rc = -EIO;
++    		goto free_vm_dev;
++	}
+ 
+ 	/* Check magic value */
+ 	magic = readl(vm_dev->base + VIRTIO_MMIO_MAGIC_VALUE);
+@@ -663,6 +671,7 @@ static int virtio_mmio_probe(struct platform_device *pdev)
  		goto free_vm_dev;
  	}
  	vm_dev->vdev.id.vendor = readl(vm_dev->base + VIRTIO_MMIO_VENDOR_ID);
