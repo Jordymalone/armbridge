@@ -1,0 +1,15 @@
+diff --git a/drivers/virtio/virtio_mmio.c b/drivers/virtio/virtio_mmio.c
+index 87bbaa04f..5fa1ff422 100644
+--- a/drivers/virtio/virtio_mmio.c
++++ b/drivers/virtio/virtio_mmio.c
+@@ -507,6 +507,10 @@
+ 	if (err)
+ 		return err;
+ 
++	dev_info(&vm_dev->pdev->dev,
++		 "ArmBridge: registered IRQ %d for %s\n",
++		 irq, dev_name(&vdev->dev));
++	
+ 	if (of_property_read_bool(vm_dev->pdev->dev.of_node, "wakeup-source"))
+ 		enable_irq_wake(irq);
+ 
