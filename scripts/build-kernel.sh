@@ -11,4 +11,4 @@ make -C "$kernel_src" \
   O="$kernel_out" \
   ARCH=arm64 \
   CROSS_COMPILE=aarch64-linux-gnu- \
-  -j1 Image 2>&1 | tee build/logs/kernel-image.log
+  -j2 Image 2>&1 | tee build/logs/kernel-image.log
