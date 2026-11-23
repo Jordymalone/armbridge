@@ -4,7 +4,16 @@
 
 static int armbridge_probe(struct platform_device *pdev)
 {
-	dev_info(&pdev->dev, "probe: matched armbridge,platform-demo\n");
+	const char *label;
+	int ret;
+
+	ret = of_property_read_string(pdev->dev.of_node, "label", &label);
+	if (ret) {
+		dev_err(&pdev->dev, "probe: cannot read label (%d)\n", ret);
+		return ret;
+	}
+
+	dev_info(&pdev->dev, "probe: label=%s\n", label);
 	return 0;
 }
 
