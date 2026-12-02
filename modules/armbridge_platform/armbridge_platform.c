@@ -82,6 +82,20 @@ static int armbridge_probe(struct platform_device *pdev)
 	if (!data)
 		return -ENOMEM;
 
+	/* Optional initial value; default is zero. */
+	if (of_property_present(pdev->dev.of_node,
+				"armbridge,initial-value")) {
+		ret = of_property_read_u32(pdev->dev.of_node,
+					  "armbridge,initial-value",
+					  &data->value);
+		if (ret) {
+			dev_err(&pdev->dev,
+				"probe: cannot read initial value (%d)\n",
+				ret);
+			return ret;
+		}
+	}
+
 	/* Share state with sysfs callbacks. */
 	platform_set_drvdata(pdev, data);
 
