@@ -4,8 +4,13 @@ set -euo pipefail
 kernel_src="$HOME/src/linux-6.12"
 kernel_out="$PWD/build/linux-6.12"
 
+mkdir -p "$kernel_out" build/logs
+
+if [ ! -e "$kernel_out/.config" ]; then
+  cp configs/linux-6.12-arm64.config "$kernel_out/.config"
+fi
+
 test -f "$kernel_out/.config"
-mkdir -p build/logs
 
 make -C "$kernel_src" \
   O="$kernel_out" \
