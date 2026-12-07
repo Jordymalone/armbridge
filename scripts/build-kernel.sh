@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-kernel_src="$HOME/src/linux-6.12"
+kernel_src="${ARMBRIDGE_SRC:-$HOME/src}/linux-6.12"
 kernel_out="$PWD/build/linux-6.12"
 
 mkdir -p "$kernel_out" build/logs

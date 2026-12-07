@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-uboot_src="$HOME/src/u-boot-2026.10"
+uboot_src="${ARMBRIDGE_SRC:-$HOME/src}/u-boot-2026.10"
 uboot_out="$PWD/build/u-boot-2026.10"
 
 mkdir -p "$uboot_out" build/logs

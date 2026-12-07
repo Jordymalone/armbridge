@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-busybox_src="$HOME/src/busybox-1.37.0"
+busybox_src="${ARMBRIDGE_SRC:-$HOME/src}/busybox-1.37.0"
 busybox_out="$PWD/build/busybox-1.37.0"
 
 mkdir -p "$busybox_out" build/logs
