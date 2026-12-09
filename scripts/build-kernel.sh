@@ -17,3 +17,8 @@ make -C "$kernel_src" \
   ARCH=arm64 \
   CROSS_COMPILE=aarch64-linux-gnu- \
   -j2 Image 2>&1 | tee build/logs/kernel-image.log
+
+# External modules check their symbols against Module.symvers, which only
+# "make modules" writes. Building Image leaves vmlinux.symvers, the kernel's
+# own exports, which is all the ArmBridge modules use.
+cp "$kernel_out/vmlinux.symvers" "$kernel_out/Module.symvers"
