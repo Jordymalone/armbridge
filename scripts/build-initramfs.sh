@@ -25,6 +25,13 @@ make -C "${ARMBRIDGE_SRC:-$HOME/src}/busybox-1.37.0" O="$busybox_out" \
   CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX="$rootfs" install
 install -D -m 0644 rootfs/etc/inittab "$rootfs/etc/inittab"
 install -D -m 0755 rootfs/etc/init.d/rcS "$rootfs/etc/init.d/rcS"
+
+# Ship the ArmBridge modules; load them in the guest with insmod.
+for ko in modules/*/*.ko; do
+  if [[ -e "$ko" ]]; then
+    install -D -m 0644 "$ko" "$rootfs/lib/modules/${ko##*/}"
+  fi
+done
 ln -s bin/busybox "$rootfs/init"
 
 # The kernel helper uses usr/gen_init_cpio and adds the console without mknod.
