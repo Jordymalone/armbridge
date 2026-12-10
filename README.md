@@ -127,10 +127,11 @@ aarch64
 ~ # dmesg | grep ArmBridge
 virtio-mmio a003c00.virtio_mmio: ArmBridge: magic=0x74726976
 virtio-mmio a003e00.virtio_mmio: ArmBridge: magic=0x74726976
-virtio-mmio a003c00.virtio_mmio: ArmBridge: registered IRQ 14 for virtio0
-virtio-mmio a003c00.virtio_mmio: ArmBridge: first nonzero IRQ 14 status=0x1
-virtio-mmio a003e00.virtio_mmio: ArmBridge: registered IRQ 15 for virtio1
+virtio-mmio a003e00.virtio_mmio: ArmBridge: registered IRQ 14 for virtio1
 ```
+
+The rng device has no driver yet (CONFIG_HW_RANDOM_VIRTIO is off in the
+debug fragment), so only the network device registers an IRQ.
 
 The `ArmBridge:` lines come from the kernel patches. `-dirty` is expected:
 the patches are applied to the tree but not committed. Exit QEMU with
