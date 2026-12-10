@@ -14,4 +14,5 @@ exec qemu-system-aarch64 \
   -initrd build/initramfs.cpio.gz \
   -append 'console=ttyAMA0 panic=0' \
   -netdev user,id=net0 \
-  -device virtio-net-device,netdev=net0
+  -device virtio-net-device,netdev=net0 \
+  -device virtio-rng-device "$@"

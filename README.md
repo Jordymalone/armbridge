@@ -111,6 +111,9 @@ under `build/`. The kernel build takes about 20 minutes with two jobs.
 bash scripts/boot-via-uboot.sh
 ```
 
+Extra arguments are passed to QEMU, for example
+`bash scripts/boot-via-uboot.sh -trace 'virtio_rng_*'`.
+
 Let the U-Boot countdown finish. After `[armbridge] rcS complete`, press Enter
 for the BusyBox shell, then check:
 
@@ -122,8 +125,11 @@ aarch64
 ~ # readlink /proc/1/exe
 /bin/busybox
 ~ # dmesg | grep ArmBridge
+virtio-mmio a003c00.virtio_mmio: ArmBridge: magic=0x74726976
 virtio-mmio a003e00.virtio_mmio: ArmBridge: magic=0x74726976
-virtio-mmio a003e00.virtio_mmio: ArmBridge: registered IRQ 14 for virtio0
+virtio-mmio a003c00.virtio_mmio: ArmBridge: registered IRQ 14 for virtio0
+virtio-mmio a003c00.virtio_mmio: ArmBridge: first nonzero IRQ 14 status=0x1
+virtio-mmio a003e00.virtio_mmio: ArmBridge: registered IRQ 15 for virtio1
 ```
 
 The `ArmBridge:` lines come from the kernel patches. `-dirty` is expected:
