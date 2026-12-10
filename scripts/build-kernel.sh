@@ -7,7 +7,11 @@ kernel_out="$PWD/build/linux-6.12"
 mkdir -p "$kernel_out" build/logs
 
 if [ ! -e "$kernel_out/.config" ]; then
-  cp configs/linux-6.12-arm64.config "$kernel_out/.config"
+  # Saved config plus the debug options used for driver work.
+  "$kernel_src/scripts/kconfig/merge_config.sh" -m -O "$kernel_out" \
+    configs/linux-6.12-arm64.config configs/linux-6.12-debug.fragment
+  make -C "$kernel_src" O="$kernel_out" ARCH=arm64 \
+    CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 fi
 
 test -f "$kernel_out/.config"
