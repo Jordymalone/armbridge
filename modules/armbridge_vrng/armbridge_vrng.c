@@ -10,6 +10,11 @@
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 
+struct armbridge_vrng {
+	struct virtqueue *vq;
+	u8 data[ARMBRIDGE_VRNG_BUF_SIZE];
+};
+
 static char *fault = "none";
 module_param(fault, charp, 0444);
 MODULE_PARM_DESC(fault, "fault to inject: none or probe_fail");
@@ -30,35 +35,33 @@ static void armbridge_vrng_done(struct virtqueue *vq)
 
 static int armbridge_vrng_probe(struct virtio_device *vdev)
 {
-	struct virtqueue *vq;
+	struct armbridge_vrng *vi;
 	struct scatterlist sg;
-	u8 *buf;
 
 	if (!strcmp(fault, "probe_fail")) {
 		dev_err(&vdev->dev, "fault: probe failed!\n");
 		return -EIO;
 	}
-
-	/* The device writes into this buffer, so it cannot live on the stack. */
-	buf = devm_kzalloc(&vdev->dev, ARMBRIDGE_VRNG_BUF_SIZE, GFP_KERNEL);
-	if (!buf)
+	/* The device writes into vi->data, so vi cannot live on the stack. */
+	vi = devm_kzalloc(&vdev->dev, sizeof(*vi), GFP_KERNEL);
+	if (!vi)
 		return -ENOMEM;
 
-	vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
-	if (IS_ERR(vq))
-		return PTR_ERR(vq);
-	vdev->priv = vq;
+	vi->vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
+	if (IS_ERR(vi->vq))
+		return PTR_ERR(vi->vq);
+	vdev->priv = vi;
 
 	/* The device must see DRIVER_OK before probe uses the queue. */
 	virtio_device_ready(vdev);
 
-	sg_init_one(&sg, buf, ARMBRIDGE_VRNG_BUF_SIZE);
+	sg_init_one(&sg, vi->data, ARMBRIDGE_VRNG_BUF_SIZE);
 	/* The queue is empty, so there is always room for one buffer. */
-	virtqueue_add_inbuf(vq, &sg, 1, buf, GFP_KERNEL);
-	virtqueue_kick(vq);
+	virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
+	virtqueue_kick(vi->vq);
 
 	dev_info(&vdev->dev, "probe: device id %u, vq size %u\n",
-		 vdev->id.device, virtqueue_get_vring_size(vq));
+		 vdev->id.device, virtqueue_get_vring_size(vi->vq));
 	return 0;
 }
 
