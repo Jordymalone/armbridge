@@ -7,11 +7,14 @@
 #include <linux/string.h>
 #include <linux/err.h>
 #include <linux/scatterlist.h>
+#include <linux/completion.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 
 struct armbridge_vrng {
 	struct virtqueue *vq;
+	struct completion have_data;
+	unsigned int data_len;
 	u8 data[ARMBRIDGE_VRNG_BUF_SIZE];
 };
 
@@ -21,6 +24,7 @@ MODULE_PARM_DESC(fault, "fault to inject: none or probe_fail");
 
 static void armbridge_vrng_done(struct virtqueue *vq)
 {
+	struct armbridge_vrng *vi = vq->vdev->priv;
 	unsigned int len;
 	u8 *buf;
 
@@ -31,6 +35,9 @@ static void armbridge_vrng_done(struct virtqueue *vq)
 
 	dev_info(&vq->vdev->dev, "vq done: got %u bytes: %*ph\n",
 		 len, (int)len, buf);
+
+	vi->data_len = len;
+	complete(&vi->have_data);
 }
 
 static int armbridge_vrng_probe(struct virtio_device *vdev)
@@ -46,6 +53,7 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 	vi = devm_kzalloc(&vdev->dev, sizeof(*vi), GFP_KERNEL);
 	if (!vi)
 		return -ENOMEM;
+	init_completion(&vi->have_data);
 
 	vi->vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
 	if (IS_ERR(vi->vq))
