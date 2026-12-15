@@ -8,12 +8,16 @@
 #include <linux/err.h>
 #include <linux/scatterlist.h>
 #include <linux/completion.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 
 struct armbridge_vrng {
 	struct virtqueue *vq;
 	struct completion have_data;
+	struct miscdevice misc;
 	unsigned int data_len;
 	u8 data[ARMBRIDGE_VRNG_BUF_SIZE];
 };
@@ -26,24 +30,53 @@ static void armbridge_vrng_done(struct virtqueue *vq)
 {
 	struct armbridge_vrng *vi = vq->vdev->priv;
 	unsigned int len;
-	u8 *buf;
 
 	/* The callback can run with no used buffer, e.g. on a shared IRQ. */
-	buf = virtqueue_get_buf(vq, &len);
-	if (!buf)
+	if (!virtqueue_get_buf(vq, &len))
 		return;
-
-	dev_info(&vq->vdev->dev, "vq done: got %u bytes: %*ph\n",
-		 len, (int)len, buf);
 
 	vi->data_len = len;
 	complete(&vi->have_data);
 }
 
+static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
+				   size_t count, loff_t *ppos)
+{
+	struct armbridge_vrng *vi = container_of(file->private_data,
+						 struct armbridge_vrng, misc);
+	struct scatterlist sg;
+	size_t n;
+	int ret;
+
+	reinit_completion(&vi->have_data);
+
+	sg_init_one(&sg, vi->data, sizeof(vi->data));
+	ret = virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
+	if (ret)
+		return ret;
+	virtqueue_kick(vi->vq);
+
+	/* The queue callback completes have_data once the device fills data. */
+	ret = wait_for_completion_killable(&vi->have_data);
+	if (ret)
+		return ret;
+
+	n = min_t(size_t, count, vi->data_len);
+	if (copy_to_user(ubuf, vi->data, n))
+		return -EFAULT;
+	return n;
+}
+
+static const struct file_operations armbridge_vrng_fops = {
+	.owner	= THIS_MODULE,
+	.read	= armbridge_vrng_read,
+	.llseek	= noop_llseek,
+};
+
 static int armbridge_vrng_probe(struct virtio_device *vdev)
 {
 	struct armbridge_vrng *vi;
-	struct scatterlist sg;
+	int ret;
 
 	if (!strcmp(fault, "probe_fail")) {
 		dev_err(&vdev->dev, "fault: probe failed!\n");
@@ -60,13 +93,23 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 		return PTR_ERR(vi->vq);
 	vdev->priv = vi;
 
-	/* The device must see DRIVER_OK before probe uses the queue. */
+	/*
+	 * A reader can open the node as soon as it is registered and use
+	 * the queue, so the device must see DRIVER_OK first.
+	 */
 	virtio_device_ready(vdev);
 
-	sg_init_one(&sg, vi->data, ARMBRIDGE_VRNG_BUF_SIZE);
-	/* The queue is empty, so there is always room for one buffer. */
-	virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
-	virtqueue_kick(vi->vq);
+	vi->misc.minor = MISC_DYNAMIC_MINOR;
+	vi->misc.name = "armbridge_vrng";
+	vi->misc.fops = &armbridge_vrng_fops;
+	vi->misc.parent = &vdev->dev;
+	ret = misc_register(&vi->misc);
+	if (ret) {
+		/* remove() is not called when probe fails. */
+		virtio_reset_device(vdev);
+		vdev->config->del_vqs(vdev);
+		return ret;
+	}
 
 	dev_info(&vdev->dev, "probe: device id %u, vq size %u\n",
 		 vdev->id.device, virtqueue_get_vring_size(vi->vq));
@@ -75,6 +118,10 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 
 static void armbridge_vrng_remove(struct virtio_device *vdev)
 {
+	struct armbridge_vrng *vi = vdev->priv;
+
+	/* Remove the node first so no new reader can start. */
+	misc_deregister(&vi->misc);
 	/* virtio_dev_remove() warns if the device is not reset here. */
 	virtio_reset_device(vdev);
 	vdev->config->del_vqs(vdev);
