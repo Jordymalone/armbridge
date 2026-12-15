@@ -12,8 +12,10 @@
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/mutex.h>
+#include <linux/jiffies.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
+#define ARMBRIDGE_VRNG_TIMEOUT_MS 1000
 
 struct armbridge_vrng {
 	struct virtqueue *vq;
@@ -29,7 +31,7 @@ struct armbridge_vrng {
 
 static char *fault = "none";
 module_param(fault, charp, 0444);
-MODULE_PARM_DESC(fault, "fault to inject: none or probe_fail");
+MODULE_PARM_DESC(fault, "fault to inject: none, probe_fail or no_kick");
 
 static void armbridge_vrng_done(struct virtqueue *vq)
 {
@@ -52,6 +54,7 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 	struct scatterlist sg;
 	size_t n;
 	ssize_t ret;
+	long left;
 
 	if (mutex_lock_interruptible(&vi->lock))
 		return -ERESTARTSYS;
@@ -67,13 +70,26 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 		if (ret)
 			goto out;
 		vi->busy = true;
-		virtqueue_kick(vi->vq);
+		/* no_kick leaves the device unaware of the buffer, so it never answers. */
+		if (strcmp(fault, "no_kick"))
+			virtqueue_kick(vi->vq);
 	}
 
-	/* The queue callback completes have_data once the device fills data. */
-	ret = wait_for_completion_killable(&vi->have_data);
-	if (ret)
+	/*
+	 * The queue callback completes have_data once the device fills data.
+	 * Returns < 0 if killed, 0 on timeout, > 0 (jiffies left) on success.
+	 * On either failure the buffer stays on the queue and busy stays set.
+	 */
+	left = wait_for_completion_killable_timeout(&vi->have_data,
+			msecs_to_jiffies(ARMBRIDGE_VRNG_TIMEOUT_MS));
+	if (left < 0) {
+		ret = left;
 		goto out;
+	}
+	if (left == 0) {
+		ret = -ETIMEDOUT;
+		goto out;
+	}
 	vi->busy = false;
 
 	n = min_t(size_t, count, vi->data_len);
