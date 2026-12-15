@@ -11,6 +11,7 @@
 #include <linux/miscdevice.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
+#include <linux/mutex.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 
@@ -18,6 +19,10 @@ struct armbridge_vrng {
 	struct virtqueue *vq;
 	struct completion have_data;
 	struct miscdevice misc;
+	/* Serializes readers: only one request may use data and have_data. */
+	struct mutex lock;
+	/* A buffer is on the queue and has not been taken by a reader yet. */
+	bool busy;
 	unsigned int data_len;
 	u8 data[ARMBRIDGE_VRNG_BUF_SIZE];
 };
@@ -46,25 +51,39 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 						 struct armbridge_vrng, misc);
 	struct scatterlist sg;
 	size_t n;
-	int ret;
+	ssize_t ret;
 
-	reinit_completion(&vi->have_data);
+	if (mutex_lock_interruptible(&vi->lock))
+		return -ERESTARTSYS;
 
-	sg_init_one(&sg, vi->data, sizeof(vi->data));
-	ret = virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
-	if (ret)
-		return ret;
-	virtqueue_kick(vi->vq);
+	/*
+	 * A reader killed while waiting leaves its buffer on the queue.
+	 * Wait for that buffer instead of adding a second one.
+	 */
+	if (!vi->busy) {
+		reinit_completion(&vi->have_data);
+		sg_init_one(&sg, vi->data, sizeof(vi->data));
+		ret = virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
+		if (ret)
+			goto out;
+		vi->busy = true;
+		virtqueue_kick(vi->vq);
+	}
 
 	/* The queue callback completes have_data once the device fills data. */
 	ret = wait_for_completion_killable(&vi->have_data);
 	if (ret)
-		return ret;
+		goto out;
+	vi->busy = false;
 
 	n = min_t(size_t, count, vi->data_len);
 	if (copy_to_user(ubuf, vi->data, n))
-		return -EFAULT;
-	return n;
+		ret = -EFAULT;
+	else
+		ret = n;
+out:
+	mutex_unlock(&vi->lock);
+	return ret;
 }
 
 static const struct file_operations armbridge_vrng_fops = {
@@ -87,6 +106,7 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 	if (!vi)
 		return -ENOMEM;
 	init_completion(&vi->have_data);
+	mutex_init(&vi->lock);
 
 	vi->vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
 	if (IS_ERR(vi->vq))
