@@ -13,37 +13,93 @@
 #include <linux/uaccess.h>
 #include <linux/mutex.h>
 #include <linux/jiffies.h>
+#include <linux/kfifo.h>
+#include <linux/spinlock.h>
+#include <linux/bits.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 #define ARMBRIDGE_VRNG_TIMEOUT_MS 1000
+#define ARMBRIDGE_VRNG_NR_BUFS 4
+#define ARMBRIDGE_VRNG_FIFO_SIZE 1024
 
 struct armbridge_vrng {
 	struct virtqueue *vq;
 	struct completion have_data;
 	struct miscdevice misc;
-	/* Serializes readers: only one request may use data and have_data. */
+	/* Serializes readers: only one may wait on have_data at a time. */
 	struct mutex lock;
-	/* A buffer is on the queue and has not been taken by a reader yet. */
-	bool busy;
-	unsigned int data_len;
-	u8 data[ARMBRIDGE_VRNG_BUF_SIZE];
+
+	/* Buffers lent to the device; the token of bufs[i] is bufs[i] itself. */
+	u8 bufs[ARMBRIDGE_VRNG_NR_BUFS][ARMBRIDGE_VRNG_BUF_SIZE];
+	/* Random bytes taken from returned buffers, waiting for a reader. */
+	DECLARE_KFIFO(fifo, u8, ARMBRIDGE_VRNG_FIFO_SIZE);
+	/* Protects the virtqueue, fifo and held; taken from the callback too. */
+	spinlock_t vq_lock;
+	/* Bit i set: bufs[i] is not on the queue and must be lent again. */
+	unsigned long held;
 };
 
 static char *fault = "none";
 module_param(fault, charp, 0444);
 MODULE_PARM_DESC(fault, "fault to inject: none, probe_fail or no_kick");
 
+/* Lend bufs[i] to the device. Called with vq_lock held. */
+static int armbridge_vrng_lend(struct armbridge_vrng *vi, unsigned int i)
+{
+	struct scatterlist sg;
+
+	sg_init_one(&sg, vi->bufs[i], ARMBRIDGE_VRNG_BUF_SIZE);
+	return virtqueue_add_inbuf(vi->vq, &sg, 1, vi->bufs[i], GFP_ATOMIC);
+}
+
+/*
+ * Lend back every held buffer while the fifo still has room for all of
+ * them, then kick once. Called with vq_lock held.
+ */
+static void armbridge_vrng_refill(struct armbridge_vrng *vi)
+{
+	bool lent = false;
+	unsigned int i;
+
+	for_each_set_bit(i, &vi->held, ARMBRIDGE_VRNG_NR_BUFS) {
+		if (kfifo_avail(&vi->fifo) < ARMBRIDGE_VRNG_NR_BUFS * ARMBRIDGE_VRNG_BUF_SIZE)
+			break;
+		if (armbridge_vrng_lend(vi, i))
+			break;
+		__clear_bit(i, &vi->held);
+		lent = true;
+	}
+	if (lent && strcmp(fault, "no_kick"))
+		virtqueue_kick(vi->vq);
+}
+
 static void armbridge_vrng_done(struct virtqueue *vq)
 {
 	struct armbridge_vrng *vi = vq->vdev->priv;
-	unsigned int len;
+	unsigned long flags;
+	unsigned int len, i;
+	bool filled = false, lent = false;
+	u8 *buf;
 
-	/* The callback can run with no used buffer, e.g. on a shared IRQ. */
-	if (!virtqueue_get_buf(vq, &len))
-		return;
+	spin_lock_irqsave(&vi->vq_lock, flags);
+	/* One interrupt may cover several returned buffers: take them all. */
+	while ((buf = virtqueue_get_buf(vq, &len))) {
+		i = (buf - vi->bufs[0]) / ARMBRIDGE_VRNG_BUF_SIZE;
+		/* Room for every lent buffer was reserved before lending it. */
+		kfifo_in(&vi->fifo, buf, len);
+		filled = true;
+		if (kfifo_avail(&vi->fifo) < ARMBRIDGE_VRNG_NR_BUFS * ARMBRIDGE_VRNG_BUF_SIZE ||
+		    armbridge_vrng_lend(vi, i))
+			__set_bit(i, &vi->held);
+		else
+			lent = true;
+	}
+	if (lent && strcmp(fault, "no_kick"))
+		virtqueue_kick(vq);
+	spin_unlock_irqrestore(&vi->vq_lock, flags);
 
-	vi->data_len = len;
-	complete(&vi->have_data);
+	if (filled)
+		complete(&vi->have_data);
 }
 
 static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
@@ -51,49 +107,47 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 {
 	struct armbridge_vrng *vi = container_of(file->private_data,
 						 struct armbridge_vrng, misc);
-	struct scatterlist sg;
-	size_t n;
+	u8 tmp[ARMBRIDGE_VRNG_BUF_SIZE];
+	unsigned long flags;
+	unsigned int n;
 	ssize_t ret;
 	long left;
 
 	if (mutex_lock_interruptible(&vi->lock))
 		return -ERESTARTSYS;
 
-	/*
-	 * A reader killed while waiting leaves its buffer on the queue.
-	 * Wait for that buffer instead of adding a second one.
-	 */
-	if (!vi->busy) {
+	for (;;) {
+		spin_lock_irqsave(&vi->vq_lock, flags);
+		if (!kfifo_is_empty(&vi->fifo))
+			break;
+		/*
+		 * Reset have_data while still holding vq_lock: the callback
+		 * fills the fifo under the same lock, so its complete() can
+		 * only come after this reset and is never lost.
+		 */
 		reinit_completion(&vi->have_data);
-		sg_init_one(&sg, vi->data, sizeof(vi->data));
-		ret = virtqueue_add_inbuf(vi->vq, &sg, 1, vi->data, GFP_KERNEL);
-		if (ret)
+		spin_unlock_irqrestore(&vi->vq_lock, flags);
+
+		/* Returns < 0 if killed, 0 on timeout, > 0 (jiffies left) on success. */
+		left = wait_for_completion_killable_timeout(&vi->have_data,
+				msecs_to_jiffies(ARMBRIDGE_VRNG_TIMEOUT_MS));
+		if (left < 0) {
+			ret = left;
 			goto out;
-		vi->busy = true;
-		/* no_kick leaves the device unaware of the buffer, so it never answers. */
-		if (strcmp(fault, "no_kick"))
-			virtqueue_kick(vi->vq);
+		}
+		if (left == 0) {
+			ret = -ETIMEDOUT;
+			goto out;
+		}
 	}
+	/* Still holding vq_lock: take at most one buffer's worth of bytes. */
+	n = kfifo_out(&vi->fifo, tmp, min_t(size_t, count, sizeof(tmp)));
+	/* Lend held buffers back while the fifo has room for all of them. */
+	armbridge_vrng_refill(vi);
+	spin_unlock_irqrestore(&vi->vq_lock, flags);
 
-	/*
-	 * The queue callback completes have_data once the device fills data.
-	 * Returns < 0 if killed, 0 on timeout, > 0 (jiffies left) on success.
-	 * On either failure the buffer stays on the queue and busy stays set.
-	 */
-	left = wait_for_completion_killable_timeout(&vi->have_data,
-			msecs_to_jiffies(ARMBRIDGE_VRNG_TIMEOUT_MS));
-	if (left < 0) {
-		ret = left;
-		goto out;
-	}
-	if (left == 0) {
-		ret = -ETIMEDOUT;
-		goto out;
-	}
-	vi->busy = false;
-
-	n = min_t(size_t, count, vi->data_len);
-	if (copy_to_user(ubuf, vi->data, n))
+	/* copy_to_user() may sleep, so it must run without vq_lock. */
+	if (copy_to_user(ubuf, tmp, n))
 		ret = -EFAULT;
 	else
 		ret = n;
@@ -111,18 +165,21 @@ static const struct file_operations armbridge_vrng_fops = {
 static int armbridge_vrng_probe(struct virtio_device *vdev)
 {
 	struct armbridge_vrng *vi;
+	unsigned long flags;
 	int ret;
 
 	if (!strcmp(fault, "probe_fail")) {
 		dev_err(&vdev->dev, "fault: probe failed!\n");
 		return -EIO;
 	}
-	/* The device writes into vi->data, so vi cannot live on the stack. */
+	/* The device writes into vi->bufs, so vi cannot live on the stack. */
 	vi = devm_kzalloc(&vdev->dev, sizeof(*vi), GFP_KERNEL);
 	if (!vi)
 		return -ENOMEM;
 	init_completion(&vi->have_data);
 	mutex_init(&vi->lock);
+	spin_lock_init(&vi->vq_lock);
+	INIT_KFIFO(vi->fifo);
 
 	vi->vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
 	if (IS_ERR(vi->vq))
@@ -130,10 +187,17 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 	vdev->priv = vi;
 
 	/*
-	 * A reader can open the node as soon as it is registered and use
-	 * the queue, so the device must see DRIVER_OK first.
+	 * The device must see DRIVER_OK before it is notified: the refill
+	 * below kicks it, and a reader may use the queue as soon as the
+	 * node is registered.
 	 */
 	virtio_device_ready(vdev);
+
+	/* Start with every buffer held, then lend them all out. */
+	spin_lock_irqsave(&vi->vq_lock, flags);
+	vi->held = GENMASK(ARMBRIDGE_VRNG_NR_BUFS - 1, 0);
+	armbridge_vrng_refill(vi);
+	spin_unlock_irqrestore(&vi->vq_lock, flags);
 
 	vi->misc.minor = MISC_DYNAMIC_MINOR;
 	vi->misc.name = "armbridge_vrng";
