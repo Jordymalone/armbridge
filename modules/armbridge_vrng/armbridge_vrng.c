@@ -41,7 +41,8 @@ struct armbridge_vrng {
 
 static char *fault = "none";
 module_param(fault, charp, 0444);
-MODULE_PARM_DESC(fault, "fault to inject: none, probe_fail, no_kick or lock_no_irqsave");
+MODULE_PARM_DESC(fault,
+		 "fault to inject: none, probe_fail, no_kick, lock_no_irqsave or sleep_in_cb");
 
 /*
  * read() takes vq_lock through these. fault=lock_no_irqsave keeps
@@ -101,6 +102,15 @@ static void armbridge_vrng_done(struct virtqueue *vq)
 	unsigned int len, i;
 	bool filled = false, lent = false;
 	u8 *buf;
+
+	/*
+	 * fault=sleep_in_cb: take the readers' mutex here, in interrupt
+	 * context. mutex_lock() may sleep, so this is a bug on purpose.
+	 */
+	if (!strcmp(fault, "sleep_in_cb")) {
+		mutex_lock(&vi->lock);
+		mutex_unlock(&vi->lock);
+	}
 
 	spin_lock_irqsave(&vi->vq_lock, flags);
 	/* One interrupt may cover several returned buffers: take them all. */
