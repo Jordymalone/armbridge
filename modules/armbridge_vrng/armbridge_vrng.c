@@ -41,7 +41,28 @@ struct armbridge_vrng {
 
 static char *fault = "none";
 module_param(fault, charp, 0444);
-MODULE_PARM_DESC(fault, "fault to inject: none, probe_fail or no_kick");
+MODULE_PARM_DESC(fault, "fault to inject: none, probe_fail, no_kick or lock_no_irqsave");
+
+/*
+ * read() takes vq_lock through these. fault=lock_no_irqsave keeps
+ * interrupts on while the lock is held, so the callback can interrupt
+ * read() on the same CPU and spin on it; lockdep reports this.
+ */
+static void armbridge_vrng_lock(struct armbridge_vrng *vi, unsigned long *flags)
+{
+	if (!strcmp(fault, "lock_no_irqsave"))
+		spin_lock(&vi->vq_lock);
+	else
+		spin_lock_irqsave(&vi->vq_lock, *flags);
+}
+
+static void armbridge_vrng_unlock(struct armbridge_vrng *vi, unsigned long flags)
+{
+	if (!strcmp(fault, "lock_no_irqsave"))
+		spin_unlock(&vi->vq_lock);
+	else
+		spin_unlock_irqrestore(&vi->vq_lock, flags);
+}
 
 /* Lend bufs[i] to the device. Called with vq_lock held. */
 static int armbridge_vrng_lend(struct armbridge_vrng *vi, unsigned int i)
@@ -117,7 +138,7 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 		return -ERESTARTSYS;
 
 	for (;;) {
-		spin_lock_irqsave(&vi->vq_lock, flags);
+		armbridge_vrng_lock(vi, &flags);
 		if (!kfifo_is_empty(&vi->fifo))
 			break;
 		/*
@@ -126,7 +147,7 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 		 * only come after this reset and is never lost.
 		 */
 		reinit_completion(&vi->have_data);
-		spin_unlock_irqrestore(&vi->vq_lock, flags);
+		armbridge_vrng_unlock(vi, flags);
 
 		/* Returns < 0 if killed, 0 on timeout, > 0 (jiffies left) on success. */
 		left = wait_for_completion_killable_timeout(&vi->have_data,
@@ -144,7 +165,7 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 	n = kfifo_out(&vi->fifo, tmp, min_t(size_t, count, sizeof(tmp)));
 	/* Lend held buffers back while the fifo has room for all of them. */
 	armbridge_vrng_refill(vi);
-	spin_unlock_irqrestore(&vi->vq_lock, flags);
+	armbridge_vrng_unlock(vi, flags);
 
 	/* copy_to_user() may sleep, so it must run without vq_lock. */
 	if (copy_to_user(ubuf, tmp, n))
