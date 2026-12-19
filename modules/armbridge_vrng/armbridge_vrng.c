@@ -16,6 +16,8 @@
 #include <linux/kfifo.h>
 #include <linux/spinlock.h>
 #include <linux/bits.h>
+#include <linux/kref.h>
+#include <linux/slab.h>
 
 #define ARMBRIDGE_VRNG_BUF_SIZE 32
 #define ARMBRIDGE_VRNG_TIMEOUT_MS 1000
@@ -33,10 +35,15 @@ struct armbridge_vrng {
 	u8 bufs[ARMBRIDGE_VRNG_NR_BUFS][ARMBRIDGE_VRNG_BUF_SIZE];
 	/* Random bytes taken from returned buffers, waiting for a reader. */
 	DECLARE_KFIFO(fifo, u8, ARMBRIDGE_VRNG_FIFO_SIZE);
-	/* Protects the virtqueue, fifo and held; taken from the callback too. */
+	/* Protects the virtqueue, fifo, held and dead; taken from the callback too. */
 	spinlock_t vq_lock;
 	/* Bit i set: bufs[i] is not on the queue and must be lent again. */
 	unsigned long held;
+	/* Set by remove() once the virtqueue is gone; read() then gives up. */
+	bool dead;
+
+	/* One reference for the bound device and one per open file. */
+	struct kref ref;
 };
 
 static char *fault = "none";
@@ -149,6 +156,12 @@ static ssize_t armbridge_vrng_read(struct file *file, char __user *ubuf,
 
 	for (;;) {
 		armbridge_vrng_lock(vi, &flags);
+		/* remove() has deleted the virtqueue: do not touch it again. */
+		if (vi->dead) {
+			armbridge_vrng_unlock(vi, flags);
+			ret = -ENODEV;
+			goto out;
+		}
 		if (!kfifo_is_empty(&vi->fifo))
 			break;
 		/*
@@ -187,9 +200,38 @@ out:
 	return ret;
 }
 
+/* Called by kref_put() when the last user of vi is gone. */
+static void armbridge_vrng_free(struct kref *ref)
+{
+	struct armbridge_vrng *vi = container_of(ref, struct armbridge_vrng, ref);
+
+	kfree(vi);
+}
+
+static int armbridge_vrng_open(struct inode *inode, struct file *file)
+{
+	struct armbridge_vrng *vi = container_of(file->private_data,
+						 struct armbridge_vrng, misc);
+
+	/* misc_open() holds misc_mtx here, so remove() cannot free vi meanwhile. */
+	kref_get(&vi->ref);
+	return 0;
+}
+
+static int armbridge_vrng_release(struct inode *inode, struct file *file)
+{
+	struct armbridge_vrng *vi = container_of(file->private_data,
+						 struct armbridge_vrng, misc);
+
+	kref_put(&vi->ref, armbridge_vrng_free);
+	return 0;
+}
+
 static const struct file_operations armbridge_vrng_fops = {
 	.owner	= THIS_MODULE,
+	.open	= armbridge_vrng_open,
 	.read	= armbridge_vrng_read,
+	.release = armbridge_vrng_release,
 	.llseek	= noop_llseek,
 };
 
@@ -204,17 +246,21 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 		return -EIO;
 	}
 	/* The device writes into vi->bufs, so vi cannot live on the stack. */
-	vi = devm_kzalloc(&vdev->dev, sizeof(*vi), GFP_KERNEL);
+	vi = kzalloc(sizeof(*vi), GFP_KERNEL);
 	if (!vi)
 		return -ENOMEM;
+	/* The bound device holds the first reference; remove() drops it. */
+	kref_init(&vi->ref);
 	init_completion(&vi->have_data);
 	mutex_init(&vi->lock);
 	spin_lock_init(&vi->vq_lock);
 	INIT_KFIFO(vi->fifo);
 
 	vi->vq = virtio_find_single_vq(vdev, armbridge_vrng_done, "input");
-	if (IS_ERR(vi->vq))
-		return PTR_ERR(vi->vq);
+	if (IS_ERR(vi->vq)) {
+		ret = PTR_ERR(vi->vq);
+		goto err_free;
+	}
 	vdev->priv = vi;
 
 	/*
@@ -239,24 +285,39 @@ static int armbridge_vrng_probe(struct virtio_device *vdev)
 		/* remove() is not called when probe fails. */
 		virtio_reset_device(vdev);
 		vdev->config->del_vqs(vdev);
-		return ret;
+		goto err_free;
 	}
 
 	dev_info(&vdev->dev, "probe: device id %u, vq size %u\n",
 		 vdev->id.device, virtqueue_get_vring_size(vi->vq));
 	return 0;
+
+err_free:
+	kfree(vi);
+	return ret;
 }
 
 static void armbridge_vrng_remove(struct virtio_device *vdev)
 {
 	struct armbridge_vrng *vi = vdev->priv;
+	unsigned long flags;
 
 	/* Remove the node first so no new reader can start. */
 	misc_deregister(&vi->misc);
+
+	/* Readers that still hold the file must stop using the queue. */
+	spin_lock_irqsave(&vi->vq_lock, flags);
+	vi->dead = true;
+	spin_unlock_irqrestore(&vi->vq_lock, flags);
+	complete(&vi->have_data);
+
 	/* virtio_dev_remove() warns if the device is not reset here. */
 	virtio_reset_device(vdev);
 	vdev->config->del_vqs(vdev);
 	dev_info(&vdev->dev, "remove\n");
+
+	/* Drop the device's reference; an open file may still hold vi. */
+	kref_put(&vi->ref, armbridge_vrng_free);
 }
 
 static const struct virtio_device_id armbridge_vrng_id_table[] = {
