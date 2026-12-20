@@ -49,7 +49,7 @@ struct armbridge_vrng {
 static char *fault = "none";
 module_param(fault, charp, 0444);
 MODULE_PARM_DESC(fault,
-		 "fault to inject: none, probe_fail, no_kick, lock_no_irqsave or sleep_in_cb");
+		 "fault to inject: none, probe_fail, no_kick, lock_no_irqsave, sleep_in_cb or leak_on_remove");
 
 /*
  * read() takes vq_lock through these. fault=lock_no_irqsave keeps
@@ -315,6 +315,13 @@ static void armbridge_vrng_remove(struct virtio_device *vdev)
 	virtio_reset_device(vdev);
 	vdev->config->del_vqs(vdev);
 	dev_info(&vdev->dev, "remove\n");
+
+	/*
+	 * fault=leak_on_remove: keep the device's reference, so vi is
+	 * never freed.
+	 */
+	if (!strcmp(fault, "leak_on_remove"))
+		return;
 
 	/* Drop the device's reference; an open file may still hold vi. */
 	kref_put(&vi->ref, armbridge_vrng_free);
