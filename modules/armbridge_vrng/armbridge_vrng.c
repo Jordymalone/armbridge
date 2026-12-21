@@ -49,7 +49,7 @@ struct armbridge_vrng {
 static char *fault = "none";
 module_param(fault, charp, 0444);
 MODULE_PARM_DESC(fault,
-		 "fault to inject: none, probe_fail, no_kick, lock_no_irqsave, sleep_in_cb or leak_on_remove");
+		 "fault to inject: none, probe_fail, no_kick, lock_no_irqsave, sleep_in_cb, leak_on_remove or skip_del_vqs");
 
 /*
  * read() takes vq_lock through these. fault=lock_no_irqsave keeps
@@ -313,7 +313,12 @@ static void armbridge_vrng_remove(struct virtio_device *vdev)
 
 	/* virtio_dev_remove() warns if the device is not reset here. */
 	virtio_reset_device(vdev);
-	vdev->config->del_vqs(vdev);
+	/*
+	 * fault=skip_del_vqs: leave the virtqueue and its IRQ registered,
+	 * so the next probe adds a second handler for the same IRQ.
+	 */
+	if (strcmp(fault, "skip_del_vqs"))
+		vdev->config->del_vqs(vdev);
 	dev_info(&vdev->dev, "remove\n");
 
 	/*
