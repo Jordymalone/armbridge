@@ -39,7 +39,7 @@ struct armbridge_vrng {
 	spinlock_t vq_lock;
 	/* Bit i set: bufs[i] is not on the queue and must be lent again. */
 	unsigned long held;
-	/* Set by remove() once the virtqueue is gone; read() then gives up. */
+	/* Set by remove() before it deletes the vq; read() then gives up. */
 	bool dead;
 
 	/* One reference for the bound device and one per open file. */
